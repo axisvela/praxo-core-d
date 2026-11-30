@@ -129,8 +129,8 @@ class Agent {
         }
         messages ~= Message.text(USER, prompt);
         Usage usage;
-        emit("run.started", session.id, runId);
         try {
+            emit("run.started", session.id, runId);
             for (long step = 1; step <= maxSteps; step++) {
                 authorize(Action("model.generate", session.id));
                 if (options.context !is null) {
@@ -166,14 +166,18 @@ class Agent {
             }
             throw new PraxoError("AGENT_MAX_STEPS", "maximum steps");
         } catch (Exception error) {
-            emit("run.failed", session.id, runId);
+            try {
+                emit("run.failed", session.id, runId);
+            } catch (Exception) {
+                // event sinks must not mask the run error
+            }
             throw error;
         }
     }
 
     private Message invokeTool(ToolCall call, string runId, string sessionId) {
         auto originalName = call.name;
-        auto originalArguments = call.arguments;
+        auto originalArguments = cloneJson(call.arguments);
         if (options.allowedTools.length > 0 && !options.allowedTools.canFind(originalName)) {
             throw new PraxoError("AGENT_TOOL_NOT_ALLOWED", "tool not allowed");
         }
@@ -193,7 +197,7 @@ class Agent {
         auto tool = options.tools.get(active.name);
         JSONValue[string] data;
         data["name"] = JSONValue(active.name);
-        data["arguments"] = active.arguments;
+        data["arguments"] = cloneJson(active.arguments);
         emit("tool.call", sessionId, runId, JSONValue(data));
         auto value = tool.invoke(active.arguments);
         return Message.tool(stringify(value), active.id);
@@ -208,7 +212,7 @@ class Agent {
         }
         JSONValue[string] data;
         data["name"] = JSONValue(call.name);
-        data["arguments"] = call.arguments;
+        data["arguments"] = cloneJson(call.arguments);
         emit("tool.interrupt", sessionId, runId, JSONValue(data));
         auto interrupt = Interrupt(runId, sessionId, call);
         if (options.onInterruptDecision !is null) {
@@ -261,6 +265,35 @@ class Agent {
     private void emit(string type, string sessionId, string runId, JSONValue data = JSONValue.init) {
         if (options.events is null) return;
         options.events.emit(Event(type, sessionId, runId, data));
+    }
+}
+
+private JSONValue cloneJson(JSONValue value) {
+    switch (value.type) {
+        case JSONType.null_:
+            return JSONValue(null);
+        case JSONType.string:
+            return JSONValue(value.str);
+        case JSONType.integer:
+            return JSONValue(value.integer);
+        case JSONType.uinteger:
+            return JSONValue(value.uinteger);
+        case JSONType.float_:
+            return JSONValue(value.floating);
+        case JSONType.true_:
+            return JSONValue(true);
+        case JSONType.false_:
+            return JSONValue(false);
+        case JSONType.array:
+            JSONValue[] items;
+            foreach (item; value.array) items ~= cloneJson(item);
+            return JSONValue(items);
+        case JSONType.object:
+            JSONValue[string] result;
+            foreach (key, item; value.object) result[key] = cloneJson(item);
+            return JSONValue(result);
+        default:
+            return JSONValue(null);
     }
 }
 
