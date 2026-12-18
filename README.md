@@ -1,4 +1,4 @@
-# PRAXO-CORE D Core
+# PRAXO-CORE D Framework Implementation
 
 PRAXO-CORE is an embeddable, MIT-licensed agent framework. This package is its
 native D Core: an agent loop with tool registration and dispatch, policy hooks,
@@ -28,8 +28,7 @@ PRAXO-CORE (also written praxocore) provides an embeddable, MIT-licensed agent f
   durable execution, exactly-once effects, or an effect ledger.
 - Provider credentials, authentication, retries, and durable state remain
   application-owned.
-- The DUB package is `0.11.0`; source is `0.12.0`; source features are in the
-  split package.
+- The DUB package is `praxo-core`; current source version is `0.14.0`.
 - Go remains the reference implementation; full Go feature parity is not
   claimed.
 
@@ -39,17 +38,21 @@ reference implementation.
 ## Package
 
 - `SPEC_VERSION`: `0.3.0`
-- Core version: `0.12.0`
+- Core version: `0.14.0`
 - Tier: core
 - License: MIT
 - Dependencies: D standard library only
-- Published on DUB/code.dlang.org as `praxo-core@0.11.0`
+- Published on DUB/code.dlang.org as `praxo-core`
 
 ## Install
 
 ```bash
-dub add praxo-core@0.11.0
+dub add praxo-core
 ```
+
+## PII and event redaction
+
+`PiiRedactor` provides text and value redaction helpers. `PiiRedactedSink` wraps an event sink and redacts copies of emitted event data without mutating original events or execution arguments. Regex rules are not a complete DLP system; content-block structured fields remain application-owned in this implementation.
 
 ## Scope
 
@@ -131,6 +134,11 @@ Planning context: [Tutorial Plan](https://axisvela.github.io/praxo-core/getting-
 - `GeminiModel` for the Gemini generateContent API.
 
 Each adapter accepts a `ProviderTransport` delegate for deterministic tests.
+Default `curl` transports add `--max-filesize` and bounded process output:
+regular provider and Harmovela/OTel/Kelivela responses are capped at 16 MiB,
+provider streams at 64 MiB, MCP JSON/SSE success at 16/64 MiB and MCP error
+bodies at 64 KiB. The default `curl` invocation does not follow redirects.
+Caller-supplied transports own their response limits and redirect policy.
 
 ## KELIVELA Sandbox Adapter
 
@@ -230,7 +238,7 @@ asynchronous manager or durable worker is required.
 
 ## Release
 
-Tag shape: `d/v0.12.0`. The tag targets `SPEC_VERSION` `0.3.0`.
+Tag shape: `d/v0.14.0`. The tag targets `SPEC_VERSION` `0.3.0`.
 
 
 ## Registry and Coding-Agent Entry
