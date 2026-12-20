@@ -1,6 +1,7 @@
 module tests;
 
-import core.time : Duration;
+import core.thread : Thread;
+import core.time : Duration, msecs;
 import std.conv : to;
 import std.stdio : writeln;
 import std.string : indexOf;
@@ -43,6 +44,18 @@ class TestSink : EventSink {
     void emit(Event event) {
         types ~= event.type;
         events ~= event;
+    }
+}
+
+class SharedTraceSink : EventSink {
+    string[]* trace;
+
+    this(string[]* trace) {
+        this.trace = trace;
+    }
+
+    void emit(Event event) {
+        *trace ~= "event:" ~ event.type;
     }
 }
 
@@ -413,6 +426,98 @@ void testExec04CancellationSingleTerminal() {
         "exec04 post-commit cancellation keeps one terminal event");
 }
 
+void testExec04CancellationStreamProjection() {
+    auto cancellation = new Cancellation();
+    string[] trace;
+    StreamPart[] parts;
+    auto options = candidateOptions(new ExecCancelModel(cancellation));
+    options.cancellation = cancellation;
+    options.events = new SharedTraceSink(&trace);
+    options.onStream = delegate void(StreamPart part) {
+        parts ~= part;
+        if (part.kind == "values" && part.step == 0
+                && getString(part.data, "status") == "cancelled") {
+            trace ~= "stream:cancelled";
+        } else {
+            trace ~= "stream:" ~ part.kind;
+        }
+    };
+    bool cancelled = false;
+    string category;
+    string operation;
+    try {
+        (new Runner(options)).run(Session("p02-projection"), "go");
+    } catch (CandidateError error) {
+        cancelled = error.code == "AGENT_CANCELLED";
+        category = error.category;
+        operation = error.operation;
+    }
+    check(cancelled && category == "lifecycle" && operation == "run.execute",
+        "p02 cancellation classification preserved");
+    int terminalFailures = 0;
+    int projectionIndex = -1;
+    int failedIndex = -1;
+    foreach (index, entry; trace) {
+        if (entry == "event:run.failed") {
+            terminalFailures++;
+            failedIndex = cast(int) index;
+        }
+        if (entry == "stream:cancelled") projectionIndex = cast(int) index;
+    }
+    check(terminalFailures == 1, "p02 terminal run.failed still emitted once");
+    check(projectionIndex >= 0 && failedIndex >= 0 && projectionIndex < failedIndex,
+        "p02 cancellation projection precedes run.failed");
+    int projections = 0;
+    foreach (part; parts) {
+        if (part.kind != "values" || part.step != 0) continue;
+        if (getString(part.data, "status") != "cancelled") continue;
+        projections++;
+        check(getString(part.data, "status") == "cancelled"
+            && getString(part.data, "reason") == "AGENT_CANCELLED"
+            && part.data.object.length == 2,
+            "p02 cancellation projection data");
+        check(part.runId.length > 0 && part.sessionId == "p02-projection"
+            && part.at.length > 0, "p02 cancellation projection identity");
+    }
+    check(projections == 1, "p02 cancellation projection emitted once");
+
+    auto failingCancel = new Cancellation();
+    string[] failingTrace;
+    StreamPart[] failingParts;
+    auto failingOptions = candidateOptions(
+        new ExecCancelModel(failingCancel));
+    failingOptions.cancellation = failingCancel;
+    failingOptions.events = new SharedTraceSink(&failingTrace);
+    failingOptions.onStream = delegate void(StreamPart part) {
+        failingParts ~= part;
+        if (part.kind == "values" && part.step == 0
+                && getString(part.data, "status") == "cancelled") {
+            throw new Exception("stream delivery failed");
+        }
+    };
+    bool preserved = false;
+    try {
+        (new Runner(failingOptions)).run(Session("p02-stream-fail"), "go");
+    } catch (CandidateError error) {
+        preserved = error.code == "AGENT_CANCELLED"
+            && error.category == "lifecycle"
+            && error.operation == "run.execute";
+    }
+    check(preserved,
+        "p02 stream failure preserves cancellation error");
+    int failingProjections = 0;
+    foreach (part; failingParts) {
+        if (part.kind == "values" && part.step == 0
+                && getString(part.data, "status") == "cancelled") {
+            failingProjections++;
+        }
+    }
+    check(failingProjections == 1,
+        "p02 cancellation projection attempted once before stream failure");
+    check(failingTrace == ["event:run.started", "event:run.failed"],
+        "p02 run.failed emitted after stream delivery failure");
+}
+
 void testExec05PrimaryErrorPrecedence() {
     auto options = candidateOptions(
         new ExecFailingModel(new Exception("primary model down")));
@@ -559,6 +664,202 @@ private void testPortableConfig() {
         null, PortableStatus.invalidSemantics, "INVALID_SEMANTICS");
     expectPortable(`{"localId":"a","core_config_version":"1.0","app":{"name":"A"},"model":{"id":"m"},"extensions":[{"id":"acme"}]}`,
         &acceptsDemo, PortableStatus.invalidSchema, "INVALID_SCHEMA");
+}
+
+class DeadlineProbeModel : Model {
+    long remaining = -2;
+    bool owned;
+    bool delay;
+
+    Response generate(Request request) {
+        if (auto value = remainingMillis()) {
+            remaining = value.get;
+        } else {
+            remaining = -1;
+        }
+        owned = deadlineOwned();
+        if (delay) Thread.sleep(60.msecs);
+        return Response(Message.assistant("done"));
+    }
+}
+
+class FailingOutcomeLedger : OutcomeLedger {
+    int calls = 0;
+
+    void recordOutcome(OutcomeRecord record) {
+        calls++;
+        throw new Exception("ledger down");
+    }
+}
+
+void testExecutionDeadlineOutcome() {
+    auto ledger = new MemoryOutcomeLedger();
+    auto probeModel = new DeadlineProbeModel();
+    auto probeOptions = candidateOptions(probeModel);
+    probeOptions.deadlineMs = 1000;
+    probeOptions.outcomeLedger = ledger;
+    auto probeResult = (new Runner(probeOptions)).run(
+        Session("deadline-success"), "go");
+    check(probeResult.output == "done", "deadline success output");
+    check(probeModel.remaining > 0 && probeModel.owned,
+        "deadline propagated to model");
+    check(!deadlineActive() && !deadlineExpired() && !deadlineOwned(),
+        "deadline context cleared after run");
+    auto probeRecords = ledger.allRecords();
+    check(probeRecords.length == 1
+        && probeRecords[0].state == "succeeded"
+        && probeRecords[0].reason == "OK"
+        && probeRecords[0].effectCertainty == EFFECT_UNKNOWN
+        && !probeRecords[0].retryAuthorized,
+        "success outcome recorded");
+
+    auto expiredLedger = new MemoryOutcomeLedger();
+    auto expiredModel = new DeadlineProbeModel();
+    expiredModel.delay = true;
+    auto expiredOptions = candidateOptions(expiredModel);
+    expiredOptions.deadlineMs = 15;
+    expiredOptions.outcomeLedger = expiredLedger;
+    CandidateError deadlineError;
+    try {
+        (new Runner(expiredOptions)).run(Session("deadline-expired"), "go");
+    } catch (CandidateError error) {
+        deadlineError = error;
+    }
+    check(deadlineError !is null
+        && deadlineError.code == "AGENT_DEADLINE_EXCEEDED"
+        && deadlineError.category == "lifecycle"
+        && deadlineError.operation == "run.execute",
+        "expired deadline classified");
+    check(!deadlineActive() && !deadlineExpired(),
+        "expired deadline context cleared");
+    auto expiredRecords = expiredLedger.allRecords();
+    check(expiredRecords.length == 1
+        && expiredRecords[0].state == "failed"
+        && expiredRecords[0].reason == "AGENT_DEADLINE_EXCEEDED",
+        "expired deadline outcome recorded");
+
+    auto rejectedOptions = candidateOptions(new DeadlineProbeModel());
+    rejectedOptions.deadlineMs = 0;
+    CandidateError rejected;
+    try {
+        (new Runner(rejectedOptions)).run(Session("deadline-rejected"), "go");
+    } catch (CandidateError error) {
+        rejected = error;
+    }
+    check(rejected !is null && rejected.code == "AGENT_DEADLINE_EXCEEDED",
+        "non-positive deadline rejected");
+
+    auto cancellation = new Cancellation();
+    auto cancelLedger = new MemoryOutcomeLedger();
+    auto cancelOptions = candidateOptions(new ExecCancelModel(cancellation));
+    cancelOptions.cancellation = cancellation;
+    cancelOptions.outcomeLedger = cancelLedger;
+    CandidateError cancelled;
+    try {
+        (new Runner(cancelOptions)).run(Session("deadline-cancel"), "go");
+    } catch (CandidateError error) {
+        cancelled = error;
+    }
+    check(cancelled !is null && cancelled.code == "AGENT_CANCELLED",
+        "cancellation code preserved");
+    auto cancelRecords = cancelLedger.allRecords();
+    check(cancelRecords.length == 1
+        && cancelRecords[0].state == "cancelled"
+        && cancelRecords[0].reason == "AGENT_CANCELLED",
+        "cancellation outcome recorded");
+
+    auto failingLedger = new FailingOutcomeLedger();
+    auto ledgerFailureOptions = candidateOptions(
+        new ExecFailingModel(new Exception("model down")));
+    ledgerFailureOptions.outcomeLedger = failingLedger;
+    CandidateError ledgerFailure;
+    try {
+        (new Runner(ledgerFailureOptions)).run(Session("ledger-failure"), "go");
+    } catch (CandidateError error) {
+        ledgerFailure = error;
+    }
+    check(ledgerFailure !is null && ledgerFailure.code == "AGENT_MODEL_FAILED",
+        "ledger failure preserves primary error");
+    check(failingLedger.calls == 1, "ledger invoked once");
+    auto ledgerSecondaries = secondaryErrors(ledgerFailure);
+    check(ledgerSecondaries.length == 1
+        && ledgerSecondaries[0].msg == "ledger down",
+        "ledger failure retained as secondary");
+
+    auto cleanupOptions = candidateOptions(
+        new ExecFailingModel(new Exception("model down")));
+    cleanupOptions.onCleanup = delegate void(string runId, Throwable error) {
+        throw new Exception("cleanup failed");
+    };
+    CandidateError cleanupFailure;
+    try {
+        (new Runner(cleanupOptions)).run(Session("cleanup-secondary"), "go");
+    } catch (CandidateError error) {
+        cleanupFailure = error;
+    }
+    check(cleanupFailure !is null
+        && cleanupFailure.code == "AGENT_MODEL_FAILED",
+        "cleanup failure preserves primary error");
+    auto cleanupSecondaries = secondaryErrors(cleanupFailure);
+    check(cleanupSecondaries.length == 1
+        && cleanupSecondaries[0].msg == "cleanup failed",
+        "after-run failure retained as secondary");
+
+    auto validated = new MemoryOutcomeLedger();
+    OutcomeRecord valid;
+    valid.runId = "run-1";
+    valid.sessionId = "s1";
+    valid.state = "succeeded";
+    valid.reason = "OK";
+    valid.effectCertainty = EFFECT_UNKNOWN;
+    valid.retryAuthorized = false;
+    validated.recordOutcome(valid);
+    check(validated.loadOutcome("run-1").state == "succeeded",
+        "outcome loaded by run id");
+    OutcomeRecord committed;
+    committed.runId = "run-1";
+    committed.sessionId = "s1";
+    committed.state = "failed";
+    committed.reason = "AGENT_DEADLINE_EXCEEDED";
+    committed.effectCertainty = EFFECT_COMMITTED;
+    committed.retryAuthorized = true;
+    validated.recordOutcome(committed);
+    check(validated.allRecords().length == 1
+        && validated.allRecords()[0].effectCertainty == EFFECT_COMMITTED
+        && validated.allRecords()[0].retryAuthorized,
+        "outcome replacement retains committed evidence");
+    OutcomeRecord noEffect;
+    noEffect.runId = "run-2";
+    noEffect.sessionId = "s1";
+    noEffect.state = "cancelled";
+    noEffect.reason = "AGENT_CANCELLED";
+    noEffect.effectCertainty = EFFECT_NO_EFFECT;
+    noEffect.retryAuthorized = true;
+    validated.recordOutcome(noEffect);
+    check(validated.allRecords().length == 2,
+        "multiple outcomes retained in order");
+
+    void checkInvalid(OutcomeRecord record, string message) {
+        bool rejected = false;
+        try {
+            validated.recordOutcome(record);
+        } catch (CandidateError error) {
+            rejected = error.code == "AGENT_INVALID_OPTIONS";
+        }
+        check(rejected, message);
+    }
+    OutcomeRecord invalidRun = valid;
+    invalidRun.runId = "";
+    checkInvalid(invalidRun, "empty outcome run id rejected");
+    OutcomeRecord invalidState = valid;
+    invalidState.state = "completed";
+    checkInvalid(invalidState, "invalid outcome state rejected");
+    OutcomeRecord invalidReason = valid;
+    invalidReason.reason = "";
+    checkInvalid(invalidReason, "empty outcome reason rejected");
+    OutcomeRecord invalidRetry = valid;
+    invalidRetry.retryAuthorized = true;
+    checkInvalid(invalidRetry, "unknown effect cannot authorize retry");
 }
 
 void main() {
@@ -817,10 +1118,12 @@ void main() {
     testExec02SharedModelMiddlewareOrdering();
     testExec03BatchOutcomeObservation();
     testExec04CancellationSingleTerminal();
+    testExec04CancellationStreamProjection();
     testExec05PrimaryErrorPrecedence();
     testExec06CompletionDeliveryFailure();
     testErr03EffectCertaintyDistinct();
     testObs01BoundedMetricLabels();
+    testExecutionDeadlineOutcome();
 
     string providerPath = "";
     JSONValue providerPayload = JSONValue.init;

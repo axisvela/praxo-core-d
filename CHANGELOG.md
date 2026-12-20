@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-21
+
+Source tag `d/v0.17.0`.
+
+- Emit the typed `values` cancellation projection (`status: cancelled`,
+  `reason: AGENT_CANCELLED`) before `run.failed`, preserving the cancellation
+  error when stream delivery fails.
+- Add execution deadlines, bounded outcome ledgers, and secondary-error retention to the candidate runtime.
+
 ## 0.16.0 - 2026-12-20
 
 Source tag `d/v0.16.0`.
