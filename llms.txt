@@ -8,10 +8,10 @@ This is a language-specific discovery entry, not a guarantee of indexing or adop
 
 - package: `praxo-core`
 - registry: [DUB](https://code.dlang.org/packages/praxo-core)
-- version: `0.17.0`
+- version: `0.18.0`
 - install: `dub add praxo-core`
 - install_source: `dub build --root=language/d`
-- source_tag: `d/v0.17.0`
+- source_tag: `d/v0.18.0`
 - tier: Core
 - contract: `SPEC_VERSION` `0.3.0`
 - documentation: https://axisvela.github.io/praxo-core/languages/d/
@@ -51,7 +51,7 @@ Application source is not end-to-end portfolio acceptance; read each README for 
 - Gemini model: native (transport seam) (`GeminiModel`; caller may inject transport; SSE streaming)
 - MCP client: native (`praxo.mcp.McpClient`; stdio, plus `HttpMcpTransport` for Streamable HTTP 2025-03-26)
 - Harmovela sink: native (`HarmovelaSink`)
-- OpenTelemetry sink: native (transport seam) (`OtelSink`; caller supplies OTLP/HTTP transport)
+- OpenTelemetry sink: native (transport seam) (`OtelSink` and `OtelMetrics`; caller supplies OTLP/HTTP transport)
 - Subagent delegation: native (synchronous seam) (`SubagentManager.run` in `praxo.delegation`; no asynchronous manager)
 - Retriever: native (`Document`, `Retriever`, `FuncRetriever`, `retrieveDocuments`)
 
