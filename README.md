@@ -38,7 +38,7 @@ reference implementation.
 ## Package
 
 - `SPEC_VERSION`: `0.3.0`
-- Core version: `0.18.0`
+- Core version: `0.19.0`
 - Tier: core
 - License: MIT
 - Dependencies: D standard library only
@@ -134,10 +134,13 @@ Planning context: [Tutorial Plan](https://axisvela.github.io/praxo-core/getting-
 - `GeminiModel` for the Gemini generateContent API.
 
 Each adapter accepts a `ProviderTransport` delegate for deterministic tests.
-Default `curl` transports add `--max-filesize` and bounded process output:
+Default `curl` transports add `--connect-timeout`, `--max-time`,
+`--max-filesize` and bounded process output:
 regular provider and Harmovela/OTel/Kelivela responses are capped at 16 MiB,
 provider streams at 64 MiB, MCP JSON/SSE success at 16/64 MiB and MCP error
-bodies at 64 KiB. The default `curl` invocation does not follow redirects.
+bodies at 64 KiB. The default `curl` invocation ignores user curl startup
+configuration and does not follow redirects.
+MCP HTTP curl timeouts map to `MCP_TIMEOUT`.
 Caller-supplied transports own their response limits and redirect policy.
 
 ## KELIVELA Sandbox Adapter
@@ -238,7 +241,7 @@ asynchronous manager or durable worker is required.
 
 ## Release
 
-Tag shape: `d/v0.18.0`. The tag targets `SPEC_VERSION` `0.3.0`.
+Tag shape: `d/v0.19.0`. The tag targets `SPEC_VERSION` `0.3.0`.
 
 
 ## Registry and Coding-Agent Entry
